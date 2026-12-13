@@ -1,0 +1,554 @@
+---
+title: "Network Intrusion Detection on the UNSW-NB15 Dataset using R"
+author: "Manasvi Mahesh Sorathiya (2617596)"
+date: "December 2026"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r libraries, message=FALSE, warning=FALSE}
+
+rm(list=ls())
+library(caret)
+library(rattle)
+library(C50)
+library(naivebayes)
+library(cluster)
+library(RColorBrewer)
+library(scales)
+library(randomForest)
+```
+
+# SECTION 1. Introduction, Problem Definition and Dataset Selection
+
+## 1.1 Introduction:
+
+* A computer network carries small units of information called stream of data packets that can carry normal traffic, malicious activities  and attacks. Some traditional based intrusion detection system only identifies the attacks it already knows because of this they miss the new attacks that they have not seen before and this results into the need of constant manual updating . From labelled flow records of normal and attack traffics one can learn the difference between these by applying data mining techniques by building a suitable model which helps to understand the pattern that separates two and then apply it to the new traffic.
+
+## 1.2 Problem Definiton:
+
+* In this coursework, our primary goal is that we are going to predict whether the flow of a network is normal(0) or it is an attack(1) with given a flow's features like connection counts, load, TCP, service. 
+* Secondly, there is one column named 'attack_cat', from this we are going to predict the attack types.
+* There is a possibility of two errors:- First is when a system miss an attack it is known as false negative in simple words it means an undetected breach and second is when a system gives false alarms is known as false positive, due to the false alarms it may be possible that one can ignore these alerts. But false negative is more dangerous than the other. So, to overcome this problem we are going judge models on an attack as positive class with F1 score, accuracy and kappa.
+* The research objectives  and hypotheses  below set out exactly what this section tries to answer.
+
+## 1.3 Dataset Selection:
+
+* The dataset 'UNSW-NB15' created by the Cyber Range Lab at UNSW Canberra by Moustafa and Slay, 2015. The dataset uses the IXIA Perfect Storm tool to mix both traffic with synthetic attack traffic and extracted flow of features using Argus and Bro-IDS. This coursework uses the training file from the Kaggle website. The dataset has 1,00,000 rows and 36 columns (34 predictors + 2 target variables 'attack_cat' and 'label'). There are no missing values in this dataset. 
+* I choose this dataset because it is the modern replacement for the KDD Cup 99 and NSL KDD as these dataset are very much outdated based on 1980 and had many duplicated records. Also , this is very large dataset so we can test datasets reliably. This dataset contains numeric and categorical features so the flow statistics are on very different scales due to this we can run preprocessing steps accurately. Another good thing about this data is that, one can compare results with published work because this dataset is widely used in an intrusion detection research and mainly it was published by the IEEE conference.  
+
+## 1.4 Research objectives:
+
+* **RO1.** Compare single classifiers (C5.0 tree, CART, kNN, Naive Bayes) at separating normal flows from attack flows `label`
+* **RO2.** Test whether ensemble methods (boosted C5.0, bagged CART, Random Forest) detect attacks better than a single tree, and whether any difference is statistically significant
+* **RO3.** Measure how class imbalance across the nine attack categories `attack_cat` affects classification
+* **RO4.** Check whether unsupervised k-means clusters of the flow records line up with normal and attack traffic
+
+## 1.5 Hypotheses
+
+* **H1.** H0: boosted C5.0, bagged CART and Random Forest are no more accurate than a single decision tree. H1: at least one ensemble is more accurate than a single tree (RO2).
+* **H2.** H0: kNN and Naive Bayes classify as accurately as tree-based models. H1: tree-based models are more accurate (RO1).
+* **H3.** H0: classifying all attack categories is no harder than classifying normal versus attack. H1: accuracy on the minority attack categories is lower than on the majority categories (RO3).
+* **H4.** H0: k-means clusters match the normal and attack classes. H1: the clusters do not exactly match the classes (RO4).
+
+#  SECTION 2. Data Understanding and Preparation
+
+## 2.1 Loading and inspecting the data
+
+```{r load-data}
+# reading the csv file of the dataset 
+unsw <- read.csv("UNSW_NB15_training-set.csv", header=T, stringsAsFactors=T)
+unsw$label <- as.factor(unsw$label)
+```
+
+```{r inspect}
+# To inspect the first 3 rows
+head(unsw, n = 3)
+# To inspect the last 3 rows
+tail(unsw, n = 3)
+# To check both rows and columns
+dim(unsw)
+names(unsw)
+summary(unsw)
+```
+
+* The dataset contains 1,00,000 rows and 36 columns. We can observe that first rows of dataset shows normal traffic whereas last rows shows attacks like DoS, Fuzzers and Exploits. From summary, one can observe that there are no missing values .
+
+## 2.2 To check the Class distribution
+
+```{r class-distribution}
+
+table(unsw$label)
+```
+
+* From table of class distribution we can clearly see that there are 52,239 normal flows (52.2%) and 47,761 for attack flows (47.8%) which means the dataset is not imbalanced at all as it is close to 50:50 split.
+
+## 2.3 Preparing the data
+
+```{r prepare}
+#  dropping the column
+unsw$proto <- NULL
+```
+
+```{r sample-and-split}
+# ensuring reproducibility by setting the seed
+# split the data for effective performance of model
+set.seed(123)
+validation_index <- createDataPartition(unsw$label, p=0.05, list=FALSE)
+# Validation
+Validate <- unsw[-validation_index,]
+# training
+traindata <- unsw[validation_index,]
+```
+
+```{r control}
+# The trainControl function enables the setting of different evaluation methods and repeats=1 indicates the number of sets of cross validation to be executed
+ctrl <- trainControl(method="repeatedcv", number=10, repeats=1)
+```
+
+
+
+# SECTION 3. Classification and Predictive Modelling
+
+```{r drop-category}
+# we create a new dataset without the class
+trainCat <- traindata
+trainCat$label <- NULL
+traindata$attack_cat <- NULL
+Validate$attack_cat <- NULL
+```
+
+## 3.1 Decision Tree: C5.0
+
+```{r c5tree}
+# ensuring reproducibility by setting the seed
+set.seed(123)
+mod.c5t <- train(label~., data=traindata, method="C5.0Tree", trControl=ctrl)
+print(mod.c5t$results)
+print(mod.c5t)
+print(mod.c5t$finalModel)
+summary(mod.c5t)
+
+# ConfusionMatrix.train() can be used to obtain a confusion matrix which estimates the result of the evaluation using the re-sampling procedure
+confusionMatrix.train(mod.c5t, norm="none")
+
+```
+
+* The C5.0 tree achieved an accuracy of 0.89 and a kappa of 0.78. The tree size is 28 with 'dload' as the first split of the tree. From the table of confusion matrix, one can observe the errors are fairly balanced giving 256 as missed attacks and 293 as false alarms between two classes. 
+
+## 3.2 Decision Tree: rpart (CART)
+
+```{r rpart}
+
+set.seed(123)
+mod.cart <- train(label~., data=traindata, method="rpart", trControl=ctrl)
+print(mod.cart$results)
+print(mod.cart)
+print(mod.cart$finalModel)
+
+fancyRpartPlot(mod.cart$finalModel, sub = "Manasvi")
+confusionMatrix.train(mod.cart, norm="none")
+```
+
+* This model missed only 11 attacks but it cretaed 725 false alarms and also the tree size is 3 which is very small. In this, complex parameter(cp) was tuned where cp=0.017 was chosen due to its highest accuracy which is 0.85 and a kappa of 0.71.
+
+
+## 3.3 k-Nearest Neighbors
+
+```{r knn}
+# it is best method  to normalize
+set.seed(123)
+mod.knn <- train(label~., data=traindata,
+  method="knn", tuneGrid=expand.grid(k=1:20),
+  preProcess=c("range"), trControl=ctrl)
+# To check accuracy for values k values
+print(mod.knn)
+#  To visualise the accuracy for various k values
+plot(mod.knn, type="p")
+
+confusionMatrix.train(mod.knn, norm="none")
+```
+
+* The kNN model showed 392 missed attcks and 315 as false alarms. From the graphical represntation it is clearly seen that accuracy is steadily dropping to 0.82 when k = 20. So, K=1 is the best value because it has the highest accuracy of 0.86 and a kappa of 0.72. This indicates that the attack flows sits very close to the other flows of the similar kind.
+
+## 3.4 Naive Bayes
+
+```{r nb}
+# The naive Bayes classifier can be called within caret's train function using "naive_bayes" as the method.
+tunegrid = expand.grid(usekernel = c(TRUE, FALSE),
+  laplace = c(0,0.5,1),
+  adjust = c(0.75, 1, 1.25,1.5))
+set.seed(123)
+mod.nb <- train(label ~., traindata,
+  method = "naive_bayes", na.action = na.omit,
+  tuneGrid = tunegrid, trControl = ctrl)
+print(mod.nb)
+confusionMatrix.train(mod.nb, norm="none")
+```
+
+* In this model, for 'usekernel' FALSE the score for accuracy and kappa is same which is 0.72 and 0.43. When the kernel was tuned,  the accuracy was raised which is 0.846 and it gave best settings aqt adjust = 1.25. Like other algorithms, this model has also missed few attacks which is 86 and gave 683 false alarms.
+
+* Summary
+
+**Table 1: Cross-validation results of the Section 3 classifiers**
+
+| Model       | Accuracy | Kappa | Missed attacks | False alarms |
+|-------------|----------|-------|----------------|--------------|
+| C5.0        | 0.890    | 0.780 | 256            | 293          |
+| kNN         | 0.859    | 0.716 | 392            | 315          |
+| CART        | 0.853    | 0.709 | 11             | 725          |
+| Naive Bayes | 0.846    | 0.695 | 86             | 683          |
+
+
+
+# SECTION 4. Clustering
+
+```{r cluster-prep}
+# we create a new dataset without the class
+unswC <- traindata
+unswC$label <- NULL
+unswC$service <- NULL
+unswC$state <- NULL
+prepUnsw <- preProcess(unswC,
+  method = c("center", "scale", "pca"))
+unsw2 <- predict(prepUnsw, newdata = unswC)
+```
+
+```{r cluster-k}
+set.seed(1)
+# Variable wss will hold the WCSS for each clustering  result
+wss <- NULL
+for (i in 2:15)
+  wss[i] <- sum(kmeans(unsw2, centers=i, nstart=100,
+  iter.max=1000)$withinss)
+plot(1:15, wss, type="b", xlab="k= Number of Clusters", ylab="Within groups sum of squares")
+
+# the best k is the one which gives the highest silhouette
+set.seed(1)
+sil <-NULL
+for (i in 2:15)
+{
+  res <- kmeans(unsw2, centers = i, nstart = 25)
+  ss <- silhouette(res$cluster, dist(unsw2))
+  sil[i] <- mean(ss[, 3])
+}
+plot(1:15, sil, type="b", xlab="k= Number of Clusters", ylab="Average silhouette")
+```
+
+* In Elbow plot: from graph it is clearly observed that at k=4 there is very slight bend but overall there is no clear elbow. The sum of squares falls continuously from k=2 to k=15.
+* In silhouette plot: The highest value achieved is k=12 though overall values are low but k=4 is the lowest which is near 0.30.
+
+
+```{r kmeans}
+
+set.seed(1)
+km <- kmeans(unsw2, 4, nstart=25, iter.max=1000)
+palette(alpha(brewer.pal(9,'Set1'), 0.5))
+plot(unsw2, col=km$clust, pch=16)
+sort(table(km$clust))
+clust <- names(sort(table(km$clust)))
+```
+
+* The distribution of 4 clusters are very uneven so clusters cannot be mapped for one-to-one onto attack and normal.
+
+
+
+```{r cluster-classifier}
+# The cluster number can be added to the dataset in order to: Enhance classification
+unswK <- traindata
+unswK$cluster <- as.factor(km$cluster)
+set.seed(123)
+mod.cluster <- train(label~., data=unswK, method="rpart", trControl=ctrl)
+print(mod.cluster)
+fancyRpartPlot(mod.cluster$finalModel, sub = "Manasvi")
+```
+
+* Adding the cluster number changed nothing and also Accuracy stayed  at 0.853, the same as plain CART model , and the tree still splits only on 'dload' and 'tcprtt' without ever using cluster.
+
+
+**Table 2: Clustering evidence for RO4 / H4**
+
+| Evidence                       | Result                                          | What it shows                                   |
+|--------------------------------|-------------------------------------------------|-------------------------------------------------|
+| Elbow method (k = 2 to 15)     |  no clear elbow slight bend at k = 4            | No obvious natural number of groups             |
+| Silhouette method (k = 2 to 15)|  best k = 12 (0.42) k = 4 only 0.305            | Clusters are weakly separated                   |
+| k-means cluster sizes (k = 4)  | 39, 551, 1,949, 2,462                           |  uneven 4 clusters cannot map onto 2 classes    |
+| rpart with cluster added       | Accuracy 0.853 and cluster not used             | Cluster adds no information on the label        |
+| **H4 decision**                | **H0 rejected**                                 | **k-means clusters do not match normal/attack** |
+
+
+
+# SECTION 5. Imbalanced Learning 
+
+```{r imbalance}
+
+set.seed(123)
+mod.c5t.cat <- train(attack_cat~., data=trainCat, method="C5.0Tree", trControl=ctrl)
+print(mod.c5t.cat)
+confusionMatrix.train(mod.c5t.cat, norm="none")
+
+set.seed(123)
+mod.cart.cat <- train(attack_cat~., data=trainCat, method="rpart", trControl=ctrl)
+print(mod.cart.cat)
+confusionMatrix.train(mod.cart.cat, norm="none")
+```
+* The C5.0 tree's accuracy overall comes from the large classes and the accuracy achieved is 0.748 and a kappa of 0.613. In this there is an issue where most predictions of DoS flows are labelled as Exploits  so it becomes difficult for the model to differentiate between them.
+* The rpart predicted only three classes which are Normal, Exploits and Reconnaissance. It failed to predict the other six classes showing zero correct predictions. The best cp value for this model = 0.038 with an accuracy of 0.63 and a kappa of 0.35.
+
+**Table 3: Per-class recall on attack categories **
+
+| Class          | Flows in training | C5.0 recall | rpart recall |
+|----------------|-------------------|-------------|--------------|
+| Normal         | 2612              | 91.1%       | 97.2%        |
+| Exploits       | 1006              | 81.6%       | 56.2%        |
+| Fuzzers        | 542               | 46.1%       | 0%           |
+| DoS            | 359               | 9.2%        | 0%           |
+| Reconnaissance | 308               | 72.7%       | 22.4%        |
+| Analysis       | 67                | 11.9%       | 0%           |
+| Backdoor       | 56                | 5.4%        | 0%           |
+| Shellcode      | 44                | 45.5%       | 0%           |
+| Worms          | 7                 | 28.6%       | 0%           |
+| **Overall accuracy** |             | **0.748**   | **0.634**    |
+| **Kappa**      |                   | **0.613**   | **0.345**    |
+
+**H3 decision: H0 rejected.** 
+
+# 6. Ensemble Learning
+
+## 6.1 Boosting: C5.0 with and without boosting
+
+```{r boosting}
+
+tunec50Grid <- expand.grid(trials = 1,
+  model = "tree",
+  winnow = FALSE)
+
+tunec50Boost <- expand.grid(trials = 9,
+  model = "tree",
+  winnow = FALSE)
+set.seed(123)
+C5.0.mod <- train(label~., data=traindata, method="C5.0", metric="Accuracy",
+  trControl=ctrl, tuneGrid=tunec50Grid)
+set.seed(123)
+C5.0.modBoost <- train(label~., data=traindata, method="C5.0",
+  metric="Accuracy", trControl=ctrl, tuneGrid=tunec50Boost)
+C5.0.mod
+C5.0.modBoost
+confusionMatrix.train(C5.0.mod, norm="none")
+confusionMatrix.train(C5.0.modBoost, norm="none")
+```
+
+* Boosting focuses on the flows of previous trees where they got wrong and it also helps build sequence of trees. It is the same baseline because in C5.0, the trials with value 1 gives same results as one in section 3 of C5.0. Missing values also fell from 256 to 273 becaus of 9 boosting trials.
+
+## 6.2 Bagging: bagged CART and Random Forest
+
+```{r bagging}
+
+set.seed(123)
+bcart.mod <- train(label~., data=traindata, method="treebag", metric="Accuracy", trControl=ctrl)
+
+set.seed(123)
+rf.mod <- train(label~., data=traindata, method="rf", metric="Accuracy", trControl=ctrl)
+
+set.seed(123)
+mtry <- floor(sqrt(ncol(traindata)))
+mtrylist <- c(mtry, mtry+2, mtry+4)
+tunegrid <- expand.grid(.mtry=mtrylist)
+rf.mod2 <- train(label~., data=traindata,
+  method="rf", metric="Accuracy", trControl=ctrl,
+  tuneGrid=tunegrid, na.action=na.omit)
+print(rf.mod2)
+
+confusionMatrix.train(bcart.mod, norm="none")
+confusionMatrix.train(rf.mod, norm="none")
+confusionMatrix.train(rf.mod2, norm="none")
+```
+
+* Many trees were trained on bootstrap samples because of bagging and here only few attacks were missed because of tuned forest.
+
+
+
+**Table 4: Ensemble vs single-tree results **
+
+| Model                     | Type     | Accuracy | Kappa | Missed attacks | False alarms |
+|---------------------------|----------|----------|-------|----------------|--------------|
+| C5.0                      | Single   | 0.890    | 0.780 | 256            | 293          |
+| CART                      | Single   | 0.853    | 0.709 | 11             | 725          |
+| Boosted C5.0              | Boosting | 0.906    | 0.812 | 197            | 273          |
+| Bagged CART               | Bagging  | 0.905    | 0.809 | 212            | 265          |
+| Random Forest             | Bagging  | 0.906    | 0.812 | 187            | 284          |
+| Random Forest             | Bagging  | 0.906    | 0.813 | 160            | 309          |
+
+
+
+
+# SECTION 7.  Evaluation
+
+## 7.1 Cross-validation comparison
+
+```{r resamples}
+
+results <- resamples(list(C5Tree=mod.c5t, CART=mod.cart, kNN=mod.knn, NaiveBayes=mod.nb,
+  boostedC5Tree=C5.0.modBoost, bagCART=bcart.mod, RF=rf.mod))
+summary(results)
+scales <- list(x=list(relation="free"), y=list(relation= "free"))
+dotplot(results, scales=scales, conf.level = 0.95)
+bwplot(results)
+```
+* All seven models can be compared directly becaus ethey use same 10-folds CV method.
+* Ensembles vs CART: Ensembles were significantly better because there was no overlap.   
+* Ensembles vs C5.0: No significant difference as the intervals overlap. 
+* CART vs kNN and Naive Bayes: same as above
+* C5.0 vs kNN and Naive Bayes: C5.0 is significantly better because there was no overlap between the intervals.
+* Same patter is seen in Kappa panel.
+* Same ranking as the median is given by the boxplots 
+
+
+
+
+## 7.2 Test-set predictions 
+
+```{r test-evaluation}
+
+predictions <- predict(mod.c5t, Validate)
+confusionMatrix(predictions, Validate$label)
+
+predictions <- predict(mod.cart, Validate)
+confusionMatrix(predictions, Validate$label)
+
+predictions <- predict(mod.knn, Validate)
+confusionMatrix(predictions, Validate$label)
+
+predictions <- predict(mod.nb, Validate)
+confusionMatrix(predictions, Validate$label)
+
+predictions <- predict(C5.0.modBoost, Validate)
+confusionMatrix(predictions, Validate$label)
+
+predictions <- predict(bcart.mod, Validate)
+confusionMatrix(predictions, Validate$label)
+
+predictions <- predict(rf.mod, Validate)
+confusionMatrix(predictions, Validate$label)
+```
+
+**Table 5: Test-set results (attack = positive class)**
+
+| Model         | Accuracy (95% CI)       | Kappa | Attack recall | Missed attacks | False alarms | F1 (attack) |
+|---------------|-------------------------|-------|---------------|----------------|--------------|-------------|
+| Random forest | 0.912                   | 0.824 | 92.3%         | 3507           | 4,870        | 0.909       |
+| boosted C5.0  | 0.910                   | 0.819 | 91.3%         | 3959           | 4,639        | 0.906       |
+| bagged CART   | 0.908                   | 0.816 | 90.9%         | 4145           | 4,600        | 0.904       |
+| C5.0          | 0.901                   | 0.802 | 91.7%         | 3744           | 5,645        | 0.899       |
+| kNN           | 0.855                   | 0.710 | 83.6%         | 7465           | 6,287        | 0.846       |
+| Naive Bayes   | 0.840                   | 0.683 | 96.8%         | 1445           | 13,744       | 0.853       |
+| CART          | 0.837                   | 0.678 | 99.9%         | 48             | 15,459       | 0.854       |
+
+
+## 7.3 Comparison table for experiments E1-E4
+
+E1 = C5.0 tree, E2 = rpart (CART), E3 = kNN, E4 = Naive Bayes (the Section 3 classifiers), all on the same test set.
+
+```{r comparison-table}
+
+models <- list(mod.c5t, mod.cart, mod.knn, mod.nb)
+experiment <- c("E1", "E2", "E3", "E4")
+modelName <- c("C5.0 tree", "rpart (CART)", "kNN", "Naive Bayes")
+comparison <- NULL
+for (i in 1:4)
+{
+  predictions <- predict(models[[i]], Validate)
+  cm <- confusionMatrix(predictions, Validate$label)
+  TN <- cm$table[1,1]
+  FN <- cm$table[1,2]
+  FP <- cm$table[2,1]
+  TP <- cm$table[2,2]
+  Accuracy <- (TP + TN) / (TP + TN + FP + FN)
+  F1 <- 2 * TP / (2 * TP + FP + FN)
+  newRow <- data.frame(Experiment=experiment[i], Model=modelName[i], Accuracy=Accuracy,
+    F1=F1, TP=TP, TN=TN, FP=FP, FN=FN)
+  comparison <- rbind(comparison, newRow)
+}
+comparison
+```
+
+* From above table it is clearly observed that C5.0 which E1 suits as the best classifier acheiving an accuracy of 0.901 and F1 of 0.899.
+
+
+## 7.4 Variable importance
+
+```{r varimp}
+
+importance <- varImp(rf.mod)
+plot(importance, top=10)
+plot(varImp(mod.c5t), top=10, main="Variable importance - C5.0", xlab="importance", ylab=
+"Variable")
+plot(varImp(mod.cart), top=10,main="Variable importance - CART", xlab="importance", ylab=
+"Variable")
+```
+
+* The most important variables among all the three models is the 'dload'. Apart from this, models differ which means from the server the attack gets back little data and from normal traffic TCP handshakes timing looks different. Dummy variables have almost zero importance.
+
+
+#  SECTION 8. Conclusion
+
+
+* Reseach Objective 1:
+- This objective was achieved successfully, we got C5.0 as the best classifier achieving accuracy of 0.890 and a kappa of 0.780 with the test accuracy of 0.901 with 10 fold CV method. For C5.0 , H0 is rejected and H2 supported only partly which beats kNN and Naive Bayes.
+
+* Reseach Objective 2:
+- This objective was achieved successfully. Here ensembles Rabdon Forest(0.912), bagged Cart (0.908) and boosted C5.0 (0.910) on the test set all were more precise than C5.0 , Therefore , H0 for H1 is rejected.
+
+* Research Obective 3:
+- Successfully achievced this objective. When 'attack_cat' was predicted it lowered C5.0 accuracy to 0.748 and kappa 0.613. Not only it lowered accuracy for C5.0 but it did for CART(accuracy=0.634 and Kappa=0.345) and the CART was the one who only predicted these 3-  NOrmal, Exploits and Reconnaissance. H0 for H3 is rejected because DoS flows 300 of 359 were predicted as Exploits. Overlapping between categories caused imbalance.
+
+* Research Objective 4:
+- The k-means gave k=4 (4 CLUSTERES) into 4 uneven cluster groups-39, 551, 1949 and 2462 flows ao they did not matc the normal and attack classes. Therefore, H0 for H4 is rejected. 
+
+| Hypothesis | Null hypothesis (H0)            | Decision         |
+|------------|---------------------------------|------------------|
+|     H1     | Ensembles no better than a tree | Rejected         |
+|     H2     | kNN and NB as good as trees     | Partly rejected  |
+|     H3     | Rare categories no harder       | Rejected         |
+|     H4     | Clusters match the classes      | Rejected         |
+
+
+* The dataset has limitations : 
+- So, only 5% of data (5,001 flows) was used during training.
+- Because of too many levels for Random Forest 'proto' was removed.
+- Class Imbalancing was not applied.
+- Some caret outputs treat 0 (normal) as the positive class, so their sensitivity and specificity must be read with care.
+
+
+
+# SECTION 9. References
+
+* Moustafa, N. and Slay J, (2015), 'UNSW-NB15: a comprehensive data set for network intrusion detection systems (UNSW-NB15 network data set)', *2015 Military Communications and Information Systems Conference (MilCIS)*. IEEE, pp. 1-6. doi: 10.1109/MilCIS.2015.7348942.
+
+* Wheelus, C., Bou-Harb, E. and Zhu, X. (2018), 'Tackling class imbalance in cyber security datasets', *2018 IEEE International Conference on Information Reuse and Integration (IRI)*. IEEE, pp. 229-232. doi: 10.1109/IRI.2018.00041.
+
+* Xie, H., Shao, Y., Li, Z., Alomari, Z. and Makanju, A. (2025), 'Optimization of class imbalance techniques in machine learning models for network intrusion detection', *2025 9th International Conference on Cryptography, Security and Privacy (CSP)*. IEEE. doi: 10.1109/CSP66295.2025.00025.
+
+* Arregocés-Guerra, P., Vergara, J., Gutiérrez, S.A. and Botero, J.F. (2022), 'Network-based intrusion detection: a one-class classification approach', *NOMS 2022 IEEE/IFIP Network Operations and Management Symposium*. IEEE, pp. 1-6. doi: 10.1109/NOMS54207.2022.9789927.
+
+* UNSW-NB15 dataset. Kaggle. Available at: https://www.kaggle.com/datasets/mrwellsdavid/unsw-nb15/data?select=UNSW_NB15_training-set.csv 
+
+
+
+# Acknowlegment of use of GenAI:
+
+* •	I acknowledge use of Claude from https://claude.ai of GenAI tool(s)] to help me complete my assessment in the following ways: 
+
+* o	To help me search for literature related to my assessment.
+* o	To help me generate ideas and/or potential topics for my assessment.
+* o	To help me create a structured outline for my assessment.
+
+
+
+
+
+
